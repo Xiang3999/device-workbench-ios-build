@@ -49,7 +49,7 @@ for file in limelight.rglob("*"):
 header=limelight/"AppDelegate.h"
 text=header.read_text()
 text=text[:text.index("@interface SceneDelegate")]
-text=text.replace("@interface WBMLAppDelegate : UIResponder <UIApplicationDelegate>","@interface WBMLAppDelegate : UIResponder <UIApplicationDelegate>\n+ (instancetype)shared;")
+text=text.replace("@interface WBMLAppDelegate : UIResponder <UIApplicationDelegate>","@interface WBMLAppDelegate : UIResponder <UIApplicationDelegate>\n+ (instancetype)shared;\n@property(nonatomic) BOOL wbResumeRequested;")
 header.write_text(text)
 app=limelight/"AppDelegate.m"
 text=app.read_text()
@@ -67,7 +67,36 @@ app.write_text(text)
 # Existing host pairing, discovery and streaming UI remain in use.
 main=limelight/"ViewControllers/MainFrameViewController.m"
 edit(main, "    TemporaryHost* _selectedHost;", """    TemporaryHost* _selectedHost;
-    BOOL _wbOpenInitialHost;""")
+    BOOL _wbOpenInitialHost;
+    TemporaryHost *_wbResumeHost;""")
+edit(main, '#import "IdManager.h"', '#import "IdManager.h"\n#import "AppDelegate.h"')
+edit(main, "    _selectedHost = nil;", """    _wbResumeHost = nil;
+    _selectedHost = nil;""")
+edit(main, """                [self updateAppsForHost:host];
+                [self->_appManager stopRetrieving];
+                [self->_appManager retrieveAssetsFromHost:host];
+                [self hideLoadingFrame: nil];""", """                [self updateAppsForHost:host];
+                TemporaryHost *requested = self->_wbResumeHost;
+                self->_wbResumeHost = nil;
+                TemporaryApp *desktop = [self findRunningApp:host];
+                // Use fresh server info and the refreshed list. Never resume a different app.
+                if (requested == host && [hostList count] == 1 &&
+                    host.state == StateOnline && host.pairState == PairStatePaired &&
+                    host.serverCert.length > 0 && desktop.id.length > 0 &&
+                    [desktop.name isEqualToString:@"Desktop"] && !desktop.hidden) {
+                    [self hideLoadingFrame:^{
+                        if (self->_selectedHost == host && self.view.window &&
+                            UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+                            host.state == StateOnline && host.pairState == PairStatePaired &&
+                            [desktop.id isEqualToString:host.currentGame]) {
+                            [self appClicked:desktop view:self.view];
+                        }
+                    }];
+                    return;
+                }
+                [self->_appManager stopRetrieving];
+                [self->_appManager retrieveAssetsFromHost:host];
+                [self hideLoadingFrame: nil];""")
 edit(main, """    if ([hostList count] == 1) {
         [self hostClicked:[hostList anyObject] view:nil];
     }
@@ -75,6 +104,10 @@ edit(main, """    if ([hostList count] == 1) {
         [self updateTitle];
         [self.view addSubview:hostScrollView];
     }""", """    _wbOpenInitialHost = [hostList count] == 1;
+    if (_wbOpenInitialHost && [WBMLAppDelegate shared].wbResumeRequested) {
+        _wbResumeHost = [hostList anyObject];
+    }
+    [WBMLAppDelegate shared].wbResumeRequested = NO;
     [self updateTitle];
     [self.view addSubview:hostScrollView];""")
 edit(main, "    [super viewDidAppear:animated];", """    [super viewDidAppear:animated];
@@ -82,7 +115,11 @@ edit(main, "    [super viewDidAppear:animated];", """    [super viewDidAppear:an
     if (_wbOpenInitialHost) {
         _wbOpenInitialHost = NO;
         if (!_selectedHost && [hostList count] == 1) {
-            [self hostClicked:[hostList anyObject] view:nil];
+            TemporaryHost *host = [hostList anyObject];
+            if (host != _wbResumeHost) _wbResumeHost = nil;
+            [self hostClicked:host view:nil];
+        } else {
+            _wbResumeHost = nil;
         }
     }""")
 edit(main, """            while (host.state == StateUnknown) {
@@ -115,10 +152,11 @@ edit(main,"    [super viewWillAppear:animated];","""    [super viewWillAppear:an
     }""")
 # Modern iOS requires requesting the landscape geometry while presenting.
 app.write_text(app.read_text()+"""
-__attribute__((visibility("default"))) void WBPresentMoonlight(UIViewController *presenter) {
+__attribute__((visibility("default"))) void WBPresentMoonlight(UIViewController *presenter, BOOL resume) {
     if (presenter.presentedViewController) return;
     WBMLAppDelegate *delegate = [WBMLAppDelegate shared];
     delegate.window = presenter.view.window;
+    delegate.wbResumeRequested = resume;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         SDL_SetMainReady();
@@ -128,7 +166,7 @@ __attribute__((visibility("default"))) void WBPresentMoonlight(UIViewController 
     UIStoryboard *storyboard = [UIStoryboard storyboardWithName:(UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" : @"iPhone") bundle:bundle];
     UIViewController *view = [storyboard instantiateInitialViewController];
     view.modalPresentationStyle = UIModalPresentationFullScreen;
-    [presenter presentViewController:view animated:YES completion:^{
+    [presenter presentViewController:view animated:!resume completion:^{
         if (@available(iOS 16.0,*)) {
             [view setNeedsUpdateOfSupportedInterfaceOrientations];
             [view.view.window.windowScene requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape] errorHandler:^(NSError *error){ NSLog(@"Moonlight orientation: %@",error); }];
@@ -150,24 +188,11 @@ data["UIApplicationSupportsIndirectInputEvents"]=True
 info.write_bytes(plistlib.dumps(data,sort_keys=False))
 dart=root/"flutter/lib/mobile/pages/connection_page.dart"
 edit(dart,"import 'package:flutter/material.dart';","import 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';") if "package:flutter/services.dart" not in dart.read_text() else None
-edit(dart,"          _buildRemoteIDTextField(),","""          if (isIOS) Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: FilledButton.icon(
-              icon: const Icon(Icons.bolt),
-              label: const Text('Low latency · Moonlight'),
-              onPressed: () async {
-                try {
-                  await const MethodChannel('deviceworkbench/moonlight').invokeMethod<void>('open');
-                } catch (error) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Could not open Moonlight')));
-                  }
-                }
-              },
-            ),
-          ),
-          _buildRemoteIDTextField(),""")
+home=dart.read_text(encoding="utf-8")
+start=home.index("  Widget _workbenchHeader() {")
+end=home.index("  /// Callback for the connect button.", start)
+home_ui=(overlay/"workbench_home.dart.inc").read_text(encoding="utf-8-sig")
+dart.write_text(home[:start]+home_ui+"\n"+home[end:], encoding="utf-8")
 swift=root/"flutter/ios/Runner/AppDelegate.swift"
 edit(swift,"    GeneratedPluginRegistrant.register(with: self)","""    GeneratedPluginRegistrant.register(with: self)
     if let controller = window?.rootViewController as? FlutterViewController {
@@ -177,16 +202,16 @@ edit(swift,"    GeneratedPluginRegistrant.register(with: self)","""    Generated
           result(WBGenerateTLSIdentity())
           return
         }
-        guard call.method == "open", let controller = controller else {
+        guard (call.method == "open" || call.method == "resume"), let controller = controller else {
           result(FlutterMethodNotImplemented)
           return
         }
-        WBPresentMoonlight(controller)
+        WBPresentMoonlight(controller, call.method == "resume")
         result(nil)
       }
     }""")
 bridging=root/"flutter/ios/Runner/Runner-Bridging-Header.h"
-bridging.write_text(bridging.read_text()+'\n#import <UIKit/UIKit.h>\nvoid WBPresentMoonlight(UIViewController *presenter);\nNSDictionary *WBGenerateTLSIdentity(void);\n')
+bridging.write_text(bridging.read_text()+'\n#import <UIKit/UIKit.h>\nvoid WBPresentMoonlight(UIViewController *presenter, BOOL resume);\nNSDictionary *WBGenerateTLSIdentity(void);\n')
 
 # Add a native AI-only decoded frame branch without changing the display renderer.
 for filename in ("WorkbenchCapture.h", "WorkbenchCapture.inc"):
