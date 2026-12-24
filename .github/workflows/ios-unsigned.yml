@@ -181,6 +181,9 @@ jobs:
           flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib/mobile/pages/workbench_bridge.dart lib/mobile/pages/remote_page.dart lib/mobile/pages/connection_page.dart lib/mobile/pages/home_page.dart
           flutter build ios --release --no-codesign
           test -d build/ios/iphoneos/Runner.app
+          test -f build/ios/iphoneos/Runner.app/Frameworks/WorkbenchMoonlight.framework/WorkbenchMoonlight
+          test -f build/ios/iphoneos/Runner.app/Frameworks/SDL3.framework/SDL3
+          test ! -d build/ios/iphoneos/Runner.app/Frameworks/WorkbenchMoonlight.framework/Frameworks/SDL3.framework
           mkdir -p "$RUNNER_TEMP/workbench-ipa/Payload"
           cp -R build/ios/iphoneos/Runner.app "$RUNNER_TEMP/workbench-ipa/Payload/"
           cd "$RUNNER_TEMP/workbench-ipa"

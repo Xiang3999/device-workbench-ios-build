@@ -37,6 +37,8 @@ else
   FileUtils.mkdir_p(staged.dirname)
   raise "Framework staging destination already exists: #{staged}" if staged.exist?
   FileUtils.cp_r(framework, staged, preserve: true)
+  sdl = staged.dirname/'SDL3.framework'
+  FileUtils.mv(staged/'Frameworks/SDL3.framework', sdl)
   relative = staged.relative_path_from(root/'flutter/ios')
   ref = project.main_group.new_file(relative.to_s)
   ref.source_tree = 'SOURCE_ROOT'
@@ -48,8 +50,12 @@ else
   end
   phase = target.copy_files_build_phases.find { |p| p.name == 'Embed Frameworks' } || target.new_copy_files_build_phase('Embed Frameworks')
   phase.dst_subfolder_spec = '10'
-  build_file = phase.add_file_reference(ref)
-  build_file.settings = {'ATTRIBUTES'=>['CodeSignOnCopy','RemoveHeadersOnCopy']}
+  sdl_ref = project.main_group.new_file(sdl.relative_path_from(root/'flutter/ios').to_s)
+  sdl_ref.source_tree = 'SOURCE_ROOT'
+  [ref, sdl_ref].each do |embedded_ref|
+    build_file = phase.add_file_reference(embedded_ref)
+    build_file.settings = {'ATTRIBUTES'=>['CodeSignOnCopy','RemoveHeadersOnCopy']}
+  end
   project.save
 end
 
