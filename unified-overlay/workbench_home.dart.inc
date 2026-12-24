@@ -45,10 +45,7 @@
             clipBehavior: Clip.antiAlias,
             child: Ink(
               decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft, end: Alignment.bottomRight,
-                  colors: [Color(0xFF192650), Color(0xFF3655AA), Color(0xFF596CBB)],
-                ),
+                color: Color(0xFF304D99),
               ),
               child: InkWell(
                 onTap: () => _openWorkbenchDesktop('resume'),
