@@ -66,6 +66,14 @@ text=text.replace("[NSManagedObjectModel mergedModelFromBundles:nil]","[NSManage
 app.write_text(text)
 # Existing host pairing, discovery and streaming UI remain in use.
 main=limelight/"ViewControllers/MainFrameViewController.m"
+edit(main, """            while (host.state == StateUnknown) {
+                sleep(1);
+            }""", """            // Check promptly on a paired LAN, then back off to the usual interval.
+            NSTimeInterval discoveryDelay = 0.05;
+            while (host.state == StateUnknown) {
+                [NSThread sleepForTimeInterval:discoveryDelay];
+                discoveryDelay = MIN(discoveryDelay * 2, 1.0);
+            }""")
 edit(main, """    if ([self findRunningApp:app.host]) {
         // If there's a running app, display a menu
         [self appLongClicked:app view:view];
