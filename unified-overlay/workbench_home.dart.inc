@@ -10,6 +10,17 @@
     }
   }
 
+  Widget _desktopAction(String label, String action, Widget child) {
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      button: true,
+      label: label,
+      onTap: () => _openWorkbenchDesktop(action),
+      child: child,
+    );
+  }
+
   Widget _workbenchHeader() {
     final theme = Theme.of(context);
     return Padding(
@@ -22,14 +33,14 @@
               child: Text('我的工作区', style: theme.textTheme.titleLarge
                   ?.copyWith(fontWeight: FontWeight.w700)),
             ),
-            TextButton.icon(
+            _desktopAction('应用列表', 'open', TextButton.icon(
               onPressed: () => _openWorkbenchDesktop('open'),
               icon: const Icon(Icons.grid_view_rounded, size: 18),
               label: const Text('应用列表'),
-            ),
+            )),
           ]),
           const SizedBox(height: 8),
-          Material(
+          _desktopAction('继续连接桌面，Moonlight Desktop', 'resume', Material(
             borderRadius: BorderRadius.circular(24),
             clipBehavior: Clip.antiAlias,
             child: Ink(
@@ -65,7 +76,7 @@
                 ),
               ),
             ),
-          ),
+          )),
           const SizedBox(height: 16),
           Text('RustDesk', style: theme.textTheme.titleMedium
               ?.copyWith(fontWeight: FontWeight.w600)),
