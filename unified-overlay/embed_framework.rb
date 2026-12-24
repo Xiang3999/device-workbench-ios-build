@@ -1,5 +1,6 @@
 require 'xcodeproj'
 require 'pathname'
+require 'fileutils'
 
 moon = Pathname.new(ARGV.fetch(0)).realpath
 root = Pathname.new(ARGV.fetch(1)).realpath
@@ -31,12 +32,20 @@ if action == 'framework'
 else
   project = Xcodeproj::Project.open(root/'flutter/ios/Runner.xcodeproj')
   target = project.targets.find { |t| t.name == 'Runner' }
-  group = project.main_group.find_subpath('Frameworks',true)
   framework = Pathname.new(ARGV.fetch(3)).realpath
-  relative = framework.relative_path_from(root/'flutter/ios')
-  ref = group.new_file(relative.to_s)
+  staged = root/'flutter/ios/WorkbenchFrameworks'/framework.basename
+  FileUtils.mkdir_p(staged.dirname)
+  raise "Framework staging destination already exists: #{staged}" if staged.exist?
+  FileUtils.cp_r(framework, staged, preserve: true)
+  relative = staged.relative_path_from(root/'flutter/ios')
+  ref = project.main_group.new_file(relative.to_s)
   ref.source_tree = 'SOURCE_ROOT'
   target.frameworks_build_phase.add_file_reference(ref)
+  target.build_configurations.each do |config|
+    settings = config.build_settings
+    paths = Array(settings.fetch('FRAMEWORK_SEARCH_PATHS', '$(inherited)'))
+    settings['FRAMEWORK_SEARCH_PATHS'] = (paths + ['$(PROJECT_DIR)/WorkbenchFrameworks']).uniq
+  end
   phase = target.copy_files_build_phases.find { |p| p.name == 'Embed Frameworks' } || target.new_copy_files_build_phase('Embed Frameworks')
   phase.dst_subfolder_spec = '10'
   build_file = phase.add_file_reference(ref)
