@@ -66,13 +66,6 @@ text=text.replace("[NSManagedObjectModel mergedModelFromBundles:nil]","[NSManage
 app.write_text(text)
 # Render the iOS connection entry while optional address-book caches warm up.
 entry=root/"flutter/lib/main.dart"
-edit(entry,"void runMobileApp() async {", """void runMobileApp() async {
-  // Moonlight uses the Runner's native method channel, independent of RustDesk FFI.
-  if (isIOS) {
-    runApp(const WorkbenchLaunch());
-    await WidgetsBinding.instance.endOfFrame;
-  }""")
-edit(entry,"import 'package:flutter/material.dart';","import 'package:flutter/material.dart';\nimport 'workbench_launch.dart';")
 edit(entry,"""  draggablePositions.load();
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
@@ -150,7 +143,9 @@ edit(main, """                [self updateAppsForHost:host];
                             UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
                             host.state == StateOnline && host.pairState == PairStatePaired &&
                             [desktop.id isEqualToString:host.currentGame]) {
-                            [self appClicked:desktop view:self.view];
+                            [UIView performWithoutAnimation:^{
+                                [self appClicked:desktop view:self.view];
+                            }];
                         }
                     }];
                     return;
@@ -255,52 +250,26 @@ home=dart.read_text(encoding="utf-8")
 start=home.index("  Widget _workbenchHeader() {")
 end=home.index("  /// Callback for the connect button.", start)
 home_ui=(overlay/"workbench_home.dart.inc").read_text(encoding="utf-8-sig")
-launch=entry.with_name("workbench_launch.dart")
-launch.write_text("""import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-
-class WorkbenchLaunch extends StatelessWidget {
-  const WorkbenchLaunch({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.light(useMaterial3: true),
-      darkTheme: ThemeData.dark(useMaterial3: true),
-      home: Scaffold(
-        appBar: AppBar(centerTitle: true, title: const Text('Device Workbench')),
-        body: const SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(10, 2, 10, 0),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              WorkbenchHeader(),
-              LinearProgressIndicator(minHeight: 2),
-            ]),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class WorkbenchHeader extends StatefulWidget {
-  const WorkbenchHeader({super.key});
-
-  @override
-  State<WorkbenchHeader> createState() => _WorkbenchHeaderState();
-}
-
-class _WorkbenchHeaderState extends State<WorkbenchHeader> {
-""" + home_ui.replace("  Widget _workbenchHeader() {","  @override\n  Widget build(BuildContext context) {") + "}\n", encoding="utf-8")
-home=home[:start]+"  Widget _workbenchHeader() => const WorkbenchHeader();\n\n"+home[end:]
-dart.write_text("import '../../workbench_launch.dart';\n"+home,encoding="utf-8")
+home_ui = "  bool _wbObservedHome = false;\n" + home_ui.replace("  Widget _workbenchHeader() {", """  Widget _workbenchHeader() {
+    if (!_wbObservedHome) {
+      _wbObservedHome = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          const MethodChannel('deviceworkbench/moonlight').invokeMethod<void>('homePainted');
+        }
+      });
+    }""")
+dart.write_text(home[:start]+home_ui+"\n"+home[end:], encoding="utf-8")
 swift=root/"flutter/ios/Runner/AppDelegate.swift"
 edit(swift,"    GeneratedPluginRegistrant.register(with: self)","""    GeneratedPluginRegistrant.register(with: self)
     if let controller = window?.rootViewController as? FlutterViewController {
       let channel = FlutterMethodChannel(name: "deviceworkbench/moonlight", binaryMessenger: controller.binaryMessenger)
       channel.setMethodCallHandler { [weak controller] call, result in
+        if call.method == "homePainted" {
+          WBMarkHome()
+          result(nil)
+          return
+        }
         if call.method == "identity" {
           result(WBGenerateTLSIdentity())
           return
@@ -309,6 +278,7 @@ edit(swift,"    GeneratedPluginRegistrant.register(with: self)","""    Generated
           result(FlutterMethodNotImplemented)
           return
         }
+        WBMarkAction()
         WBPresentMoonlight(controller, call.method == "resume")
         result(nil)
       }
@@ -320,6 +290,7 @@ bridging.write_text(bridging.read_text()+'\n#import <UIKit/UIKit.h>\nvoid WBPres
 for filename in ("WorkbenchCapture.h", "WorkbenchCapture.inc"):
     (limelight/"Stream"/filename).write_text((overlay/filename).read_text(encoding="utf-8-sig"))
 renderer=limelight/"Stream/VideoDecoderRenderer.m"
+bridging.write_text(bridging.read_text()+"\nvoid WBMarkAction(void);\nvoid WBMarkHome(void);\n")
 edit(renderer,'#import "StreamView.h"','#import "StreamView.h"\n#import "WorkbenchCapture.inc"')
 edit(renderer,"    [self->displayLayer enqueueSampleBuffer:sampleBuffer];","    [self->displayLayer enqueueSampleBuffer:sampleBuffer];\n    WBMLCaptureSubmit(sampleBuffer, du->frameType == FRAME_TYPE_IDR);")
 
