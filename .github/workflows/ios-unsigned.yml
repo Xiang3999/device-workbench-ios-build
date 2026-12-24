@@ -132,7 +132,12 @@ jobs:
       - name: Apply upstream Flutter 3.24 patch
         run: |
           cd "$(dirname "$(dirname "$(which flutter)")")"
-          git apply "$GITHUB_WORKSPACE/upstream/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          patch="$GITHUB_WORKSPACE/upstream/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          if git apply --reverse --check "$patch" >/dev/null 2>&1; then
+            echo "The cached Flutter checkout already contains the required patch."
+          else
+            git apply "$patch"
+          fi
       - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
         if: ${{ inputs.core_run == '' }}
         with:
