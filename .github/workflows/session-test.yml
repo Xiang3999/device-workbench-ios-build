@@ -1,0 +1,15 @@
+name: Desktop session checks
+on:
+  push:
+    branches: [verify-desktop-session]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 unified-overlay/check_session_guard.py
