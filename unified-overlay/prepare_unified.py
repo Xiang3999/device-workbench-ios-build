@@ -54,7 +54,7 @@ header.write_text(text)
 app=limelight/"AppDelegate.m"
 text=app.read_text()
 text=text[:text.index("@implementation SceneDelegate")]
-text='#import <SDL3/SDL.h>\n'+text
+text='#define SDL_MAIN_HANDLED\n#import <SDL3/SDL.h>\n#import <SDL3/SDL_main.h>\n'+text
 text=text.replace("@implementation WBMLAppDelegate","""@implementation WBMLAppDelegate
 + (instancetype)shared {
     static WBMLAppDelegate *delegate;
