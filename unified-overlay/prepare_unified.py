@@ -64,13 +64,62 @@ text=text.replace("@implementation WBMLAppDelegate","""@implementation WBMLAppDe
 }""")
 text=text.replace("[NSManagedObjectModel mergedModelFromBundles:nil]","[NSManagedObjectModel mergedModelFromBundles:@[[NSBundle bundleForClass:WBMLAppDelegate.class]]]")
 app.write_text(text)
+# Render the iOS connection entry while optional address-book caches warm up.
+entry=root/"flutter/lib/main.dart"
+edit(entry,"""  draggablePositions.load();
+  await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
+  gFFI.userModel.refreshCurrentUser();
+  runApp(App());
+  await initUniLinks();""", """  draggablePositions.load();
+  if (isIOS) {
+    runApp(App());
+    await WidgetsBinding.instance.endOfFrame;
+  }
+  await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
+  gFFI.userModel.refreshCurrentUser();
+  if (!isIOS) runApp(App());
+  await initUniLinks();""")
 # Existing host pairing, discovery and streaming UI remain in use.
 main=limelight/"ViewControllers/MainFrameViewController.m"
+edit(main, "    [[NSNotificationCenter defaultCenter] removeObserver:self];", """    // The stream posts its one-shot return request while this screen is covered.
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationWillResignActiveNotification object:nil];""")
 edit(main, "    TemporaryHost* _selectedHost;", """    TemporaryHost* _selectedHost;
     BOOL _wbOpenInitialHost;
-    TemporaryHost *_wbResumeHost;""")
+    TemporaryHost *_wbResumeHost;
+    NSString *_wbExpectedGame;
+    NSData *_wbExpectedCert;
+    NSDate *_wbResumeDeadline;""")
+edit(main, "    [super viewDidLoad];", """    [super viewDidLoad];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wbRememberStream:)
+        name:@"WBRememberDesktop" object:nil];""")
+edit(main, "-(void)beginForegroundRefresh", """- (void)wbRememberStream:(NSNotification *)note {
+    if (!note.object || note.object != self.navigationController || !self->_selectedHost) return;
+    if (![_streamConfig.appName isEqualToString:@"Desktop"] ||
+        !_streamConfig.appID.length || !_streamConfig.serverCert.length) return;
+    _wbExpectedCert = [_streamConfig.serverCert copy];
+    _wbExpectedGame = [_streamConfig.appID copy];
+    _wbResumeDeadline = [NSDate dateWithTimeIntervalSinceNow:30];
+}
+
+-(void)beginForegroundRefresh""")
+edit(main, """        if (_selectedHost != nil && _selectedHost.pairState == PairStatePaired) {
+            [self hostClicked:_selectedHost view:nil];""", """        if (_wbResumeDeadline && UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+            // The stream controller is popped before the phone becomes active again.
+            return;
+        }
+        if (_selectedHost != nil && _selectedHost.pairState == PairStatePaired) {
+            if (_wbResumeDeadline && _wbResumeDeadline.timeIntervalSinceNow > 0 &&
+                [_wbExpectedCert isEqualToData:_selectedHost.serverCert]) {
+                _wbResumeHost = _selectedHost;
+            }
+            _wbResumeDeadline = nil;
+            [self hostClicked:_selectedHost view:nil];""")
 edit(main, '#import "IdManager.h"', '#import "IdManager.h"\n#import "AppDelegate.h"')
 edit(main, "    _selectedHost = nil;", """    _wbResumeHost = nil;
+    _wbExpectedGame = nil;
+    _wbExpectedCert = nil;
+    _wbResumeDeadline = nil;
     _selectedHost = nil;""")
 edit(main, """                [self updateAppsForHost:host];
                 [self->_appManager stopRetrieving];
@@ -79,8 +128,13 @@ edit(main, """                [self updateAppsForHost:host];
                 TemporaryHost *requested = self->_wbResumeHost;
                 self->_wbResumeHost = nil;
                 TemporaryApp *desktop = [self findRunningApp:host];
+                BOOL sameSession = !self->_wbExpectedGame ||
+                    ([self->_wbExpectedGame isEqualToString:desktop.id] &&
+                     [self->_wbExpectedCert isEqualToData:host.serverCert]);
+                self->_wbExpectedGame = nil;
+                self->_wbExpectedCert = nil;
                 // Use fresh server info and the refreshed list. Never resume a different app.
-                if (requested == host && [hostList count] == 1 &&
+                if (sameSession && requested == host && [hostList count] == 1 &&
                     host.state == StateOnline && host.pairState == PairStatePaired &&
                     host.serverCert.length > 0 && desktop.id.length > 0 &&
                     [desktop.name isEqualToString:@"Desktop"] && !desktop.hidden) {
@@ -126,10 +180,12 @@ edit(main, """            while (host.state == StateUnknown) {
                 sleep(1);
             }""", """            // Check promptly on a paired LAN, then back off to the usual interval.
             NSTimeInterval discoveryDelay = 0.05;
-            while (host.state == StateUnknown) {
+            NSDate *discoveryDeadline = [NSDate dateWithTimeIntervalSinceNow:10];
+            while (host.state == StateUnknown && discoveryDeadline.timeIntervalSinceNow > 0) {
                 [NSThread sleepForTimeInterval:discoveryDelay];
                 discoveryDelay = MIN(discoveryDelay * 2, 1.0);
             }""")
+edit(main, "            if (host.state == StateOffline) {", "            if (host.state == StateOffline || host.state == StateUnknown) {")
 edit(main, """    if ([self findRunningApp:app.host]) {
         // If there's a running app, display a menu
         [self appLongClicked:app view:view];
