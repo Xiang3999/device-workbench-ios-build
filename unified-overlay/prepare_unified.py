@@ -144,7 +144,9 @@ edit(main, """                [self updateAppsForHost:host];
                             host.state == StateOnline && host.pairState == PairStatePaired &&
                             [desktop.id isEqualToString:host.currentGame]) {
                             [UIView performWithoutAnimation:^{
+                                self->_wbAutoDesktop = YES;
                                 [self appClicked:desktop view:self.view];
+                                self->_wbAutoDesktop = NO;
                             }];
                         }
                     }];
@@ -153,6 +155,21 @@ edit(main, """                [self updateAppsForHost:host];
                 [self->_appManager stopRetrieving];
                 [self->_appManager retrieveAssetsFromHost:host];
                 [self hideLoadingFrame: nil];""")
+edit(main, "    TemporaryHost *_wbResumeHost;", "    TemporaryHost *_wbResumeHost;\n    BOOL _wbAutoDesktop;")
+edit(main, "    _streamConfig.appID = app.id;", """    _streamConfig.appID = app.id;
+    _streamConfig.wbRequireSameDesktop = _wbAutoDesktop;""")
+edit(limelight/"Stream/StreamConfiguration.h", "@property NSString* appID;",
+     "@property NSString* appID;\n@property(nonatomic) BOOL wbRequireSameDesktop;")
+edit(limelight/"Stream/StreamManager.m", "    // resumeApp and launchApp handle calling launchFailed",
+     """    // A host can change sessions after the gallery check but before RTSP.
+    if (_config.wbRequireSameDesktop &&
+        (![serverState hasSuffix:@"_SERVER_BUSY"] ||
+         ![_config.appID isEqualToString:[[serverInfoResp getStringTag:@"currentgame"]
+             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]])) {
+        [_callbacks launchFailed:@"Desktop session changed. Select an app to continue."];
+        return;
+    }
+    // resumeApp and launchApp handle calling launchFailed""")
 edit(main, """    if ([hostList count] == 1) {
         [self hostClicked:[hostList anyObject] view:nil];
     }
