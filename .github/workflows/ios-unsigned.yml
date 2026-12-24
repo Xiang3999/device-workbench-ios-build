@@ -19,6 +19,11 @@ on:
         type: string
         required: false
         default: ''
+      framework_run:
+        description: Successful framework artifact from this public repository
+        type: string
+        required: false
+        default: ''
       runner:
         type: choice
         options: [macos-latest, macos-26-intel]
@@ -105,22 +110,37 @@ jobs:
           path: moonlight
       - name: Customize iOS controller
         run: python3 overlay/rustdesk-overlay/prepare_source.py upstream
-      - name: Build native Moonlight framework and embed in RustDesk Runner
+      - name: Prepare native and Flutter overlays
         run: |
           set -euo pipefail
           python3 overlay/unified-overlay/prepare_unified.py upstream moonlight
           python3 overlay/unified-overlay/prepare_moonlight.py moonlight
+      - name: Build native Moonlight framework
+        if: ${{ inputs.framework_run == '' }}
+        run: |
+          set -euo pipefail
           (cd moonlight && python3 setup-deps.py)
           ruby overlay/unified-overlay/embed_framework.rb moonlight upstream framework
           (cd moonlight && xcodebuild -project Moonlight.xcodeproj -scheme Moonlight -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO IPHONEOS_DEPLOYMENT_TARGET=15.0 ARCHS=arm64 build)
-          framework="$GITHUB_WORKSPACE/moonlight/build/Build/Products/Release-iphoneos/WorkbenchMoonlight.framework"
-          test -f "$framework/WorkbenchMoonlight"
-          ruby overlay/unified-overlay/embed_framework.rb moonlight upstream embed "$framework"
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.framework_run == '' }}
         with:
           name: WorkbenchMoonlight-framework
           path: moonlight/build/Build/Products/Release-iphoneos/WorkbenchMoonlight.framework
           compression-level: 1
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.framework_run != '' }}
+        with:
+          name: WorkbenchMoonlight-framework
+          path: moonlight/build/Build/Products/Release-iphoneos/WorkbenchMoonlight.framework
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.framework_run }}
+      - name: Embed native frameworks in Runner
+        run: |
+          set -euo pipefail
+          framework="$GITHUB_WORKSPACE/moonlight/build/Build/Products/Release-iphoneos/WorkbenchMoonlight.framework"
+          test -f "$framework/WorkbenchMoonlight"
+          ruby overlay/unified-overlay/embed_framework.rb moonlight upstream embed "$framework"
       - name: Install dependencies
         if: ${{ inputs.core_run == '' }}
         run: brew install nasm yasm
