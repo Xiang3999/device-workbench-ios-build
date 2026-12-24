@@ -66,6 +66,15 @@ text=text.replace("[NSManagedObjectModel mergedModelFromBundles:nil]","[NSManage
 app.write_text(text)
 # Existing host pairing, discovery and streaming UI remain in use.
 main=limelight/"ViewControllers/MainFrameViewController.m"
+edit(main, """    if ([self findRunningApp:app.host]) {
+        // If there's a running app, display a menu
+        [self appLongClicked:app view:view];
+    } else {""", """    TemporaryApp *runningApp = [self findRunningApp:app.host];
+    BOOL resumeDesktop = [app.name isEqualToString:@"Desktop"] &&
+                         [app.id isEqualToString:runningApp.id] && !app.hidden;
+    if (runningApp != nil && !resumeDesktop) {
+        [self appLongClicked:app view:view];
+    } else {""")
 edit(main,"- (void)viewWillAppear:(BOOL)animated","""- (void)wbReturnToWorkbench {
     [[WBMLAppDelegate shared] saveContext];
     [self dismissViewControllerAnimated:YES completion:nil];
