@@ -1,0 +1,208 @@
+"""Prepare pinned Moonlight as an in-process iOS framework and connect the Flutter shell."""
+from pathlib import Path
+import sys
+import re
+import plistlib
+
+root = Path(sys.argv[1]).resolve()
+moon = Path(sys.argv[2]).resolve()
+overlay = Path(__file__).resolve().parent
+limelight = moon / "Limelight"
+def edit(path, old, new):
+    text = path.read_text(encoding="utf-8")
+    if old not in text:
+        raise RuntimeError(f"Missing marker in {path}: {old}")
+    path.write_text(text.replace(old,new), encoding="utf-8")
+
+# Pinned upstream uses iOS 27-only APIs unavailable in Xcode 26.
+path=limelight/"Stream/VideoDecoderRenderer.m"
+edit(path,"    if (@available(iOS 27.0, tvOS 27.0, *)) {","#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000\n    if (@available(iOS 27.0, tvOS 27.0, *)) {")
+edit(path,"    return [CADisplayLink displayLinkWithTarget:self selector:@selector(displayLinkCallback:)];","#endif\n    return [CADisplayLink displayLinkWithTarget:self selector:@selector(displayLinkCallback:)];")
+for name in ("Input/StreamView.m","Input/OnScreenControls.m","ViewControllers/SWRevealViewController.m"):
+    path=limelight/name
+    text=path.read_text()
+    start=text.index("    if (@available(iOS 27.1, *)) {")
+    end=text.index("\n    }",start)+len("\n    }")
+    path.write_text(text[:start]+"#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\n"+text[start:end]+"\n#endif"+text[end:])
+path=limelight/"ViewControllers/StreamFrameViewController.m"
+text=path.read_text()
+start=text.index("- (UIVerticalBarBehavior)preferredVerticalBarBehavior API_AVAILABLE(ios(27.1)) {")
+end=text.index("\n}",start)+2
+path.write_text(text[:start]+"#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\n"+text[start:end]+"\n#endif"+text[end:])
+
+# Separate Moonlight's persistence and state from the Flutter app's UIApplicationDelegate.
+for file in limelight.rglob("*"):
+    if file.suffix not in {".m",".h"}:
+        continue
+    text=file.read_text(encoding="utf-8")
+    text=re.sub(r"\bAppDelegate\b","WBMLAppDelegate",text)
+    text=text.replace('#import "WBMLAppDelegate.h"','#import "AppDelegate.h"')
+    text=re.sub(r"\(WBMLAppDelegate\s*\*\)\s*\[\[UIApplication sharedApplication\] delegate\]","[WBMLAppDelegate shared]",text)
+    text=re.sub(r"\(WBMLAppDelegate\s*\*\)\s*\[UIApplication sharedApplication\]\.delegate","[WBMLAppDelegate shared]",text)
+    text=text.replace("[NSBundle mainBundle]","[NSBundle bundleForClass:WBMLAppDelegate.class]") if file.name=="TemporarySettings.m" else text
+    # Use the framework bundle for native control artwork.
+    if "[UIImage imageNamed:" in text:
+        text=re.sub(r"\[UIImage imageNamed:([^\]]+)\]",r"[UIImage imageNamed:\1 inBundle:[NSBundle bundleForClass:WBMLAppDelegate.class] compatibleWithTraitCollection:nil]",text)
+        if '#import "AppDelegate.h"' not in text:
+            text='#import "AppDelegate.h"\n'+text
+    file.write_text(text,encoding="utf-8")
+header=limelight/"AppDelegate.h"
+text=header.read_text()
+text=text[:text.index("@interface SceneDelegate")]
+text=text.replace("@interface WBMLAppDelegate : UIResponder <UIApplicationDelegate>","@interface WBMLAppDelegate : UIResponder <UIApplicationDelegate>\n+ (instancetype)shared;")
+header.write_text(text)
+app=limelight/"AppDelegate.m"
+text=app.read_text()
+text=text[:text.index("@implementation SceneDelegate")]
+text=text.replace("@implementation WBMLAppDelegate","""@implementation WBMLAppDelegate
++ (instancetype)shared {
+    static WBMLAppDelegate *delegate;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ delegate = [WBMLAppDelegate new]; });
+    return delegate;
+}""")
+text=text.replace("[NSManagedObjectModel mergedModelFromBundles:nil]","[NSManagedObjectModel mergedModelFromBundles:@[[NSBundle bundleForClass:WBMLAppDelegate.class]]]")
+app.write_text(text)
+# Existing host pairing, discovery and streaming UI remain in use.
+main=limelight/"ViewControllers/MainFrameViewController.m"
+edit(main,"- (void)viewWillAppear:(BOOL)animated","""- (void)wbReturnToWorkbench {
+    [[WBMLAppDelegate shared] saveContext];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)viewWillAppear:(BOOL)animated""")
+edit(main,"    [super viewWillAppear:animated];","""    [super viewWillAppear:animated];
+    UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithTitle:@"Workbench" style:UIBarButtonItemStylePlain target:self action:@selector(wbReturnToWorkbench)];
+    UIBarButtonItem *existing = self.navigationItem.leftBarButtonItem;
+    if (![existing.title isEqualToString:@"Workbench"]) {
+        self.navigationItem.leftBarButtonItems = existing ? @[back, existing] : @[back];
+    }""")
+# Modern iOS requires requesting the landscape geometry while presenting.
+app.write_text(app.read_text()+"""
+__attribute__((visibility("default"))) void WBPresentMoonlight(UIViewController *presenter) {
+    if (presenter.presentedViewController) return;
+    WBMLAppDelegate *delegate = [WBMLAppDelegate shared];
+    delegate.window = presenter.view.window;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ [delegate application:UIApplication.sharedApplication didFinishLaunchingWithOptions:nil]; });
+    NSBundle *bundle = [NSBundle bundleForClass:WBMLAppDelegate.class];
+    UIStoryboard *storyboard = [UIStoryboard storyboardWithName:(UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" : @"iPhone") bundle:bundle];
+    UIViewController *view = [storyboard instantiateInitialViewController];
+    view.modalPresentationStyle = UIModalPresentationFullScreen;
+    [presenter presentViewController:view animated:YES completion:^{
+        if (@available(iOS 16.0,*)) {
+            [view setNeedsUpdateOfSupportedInterfaceOrientations];
+            [view.view.window.windowScene requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape] errorHandler:^(NSError *error){ NSLog(@"Moonlight orientation: %@",error); }];
+        }
+    }];
+}
+""")
+# Restrict native UI to landscape, leaving Flutter's existing supported orientations intact.
+reveal=limelight/"ViewControllers/SWRevealViewController.m"
+edit(reveal,"const int FrontViewPositionNone = 0xff;","""const int FrontViewPositionNone = 0xff;
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation { return UIInterfaceOrientationLandscapeRight; }
+""")
+# App-specific discovery permission.
+info=root/"flutter/ios/Runner/Info.plist"
+data=plistlib.loads(info.read_bytes())
+data["NSBonjourServices"]=list(dict.fromkeys(data.get("NSBonjourServices",[])+["_nvstream._tcp"]))
+data["UIApplicationSupportsIndirectInputEvents"]=True
+info.write_bytes(plistlib.dumps(data,sort_keys=False))
+dart=root/"flutter/lib/mobile/pages/connection_page.dart"
+edit(dart,"import 'package:flutter/material.dart';","import 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';") if "package:flutter/services.dart" not in dart.read_text() else None
+edit(dart,"          _buildRemoteIDTextField(),","""          if (isIOS) Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: FilledButton.icon(
+              icon: const Icon(Icons.bolt),
+              label: const Text('Low latency · Moonlight'),
+              onPressed: () async {
+                try {
+                  await const MethodChannel('deviceworkbench/moonlight').invokeMethod<void>('open');
+                } catch (error) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Could not open Moonlight')));
+                  }
+                }
+              },
+            ),
+          ),
+          _buildRemoteIDTextField(),""")
+swift=root/"flutter/ios/Runner/AppDelegate.swift"
+edit(swift,"    GeneratedPluginRegistrant.register(with: self)","""    GeneratedPluginRegistrant.register(with: self)
+    if let controller = window?.rootViewController as? FlutterViewController {
+      let channel = FlutterMethodChannel(name: "deviceworkbench/moonlight", binaryMessenger: controller.binaryMessenger)
+      channel.setMethodCallHandler { [weak controller] call, result in
+        if call.method == "identity" {
+          result(WBGenerateTLSIdentity())
+          return
+        }
+        guard call.method == "open", let controller = controller else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        WBPresentMoonlight(controller)
+        result(nil)
+      }
+    }""")
+bridging=root/"flutter/ios/Runner/Runner-Bridging-Header.h"
+bridging.write_text(bridging.read_text()+'\n#import <UIKit/UIKit.h>\nvoid WBPresentMoonlight(UIViewController *presenter);\nNSDictionary *WBGenerateTLSIdentity(void);\n')
+
+# Add a native AI-only decoded frame branch without changing the display renderer.
+for filename in ("WorkbenchCapture.h", "WorkbenchCapture.inc"):
+    (limelight/"Stream"/filename).write_text((overlay/filename).read_text(encoding="utf-8-sig"))
+renderer=limelight/"Stream/VideoDecoderRenderer.m"
+edit(renderer,'#import "StreamView.h"','#import "StreamView.h"\n#import "WorkbenchCapture.inc"')
+edit(renderer,"    [self->displayLayer enqueueSampleBuffer:sampleBuffer];","    [self->displayLayer enqueueSampleBuffer:sampleBuffer];\n    WBMLCaptureSubmit(sampleBuffer, du->frameType == FRAME_TYPE_IDR);")
+
+
+# Add a user-selected LAN TLS option to the existing RustDesk session bridge.
+bridge=root/"flutter/lib/mobile/pages/workbench_bridge.dart"
+edit(bridge,"import 'package:flutter/foundation.dart';","import 'package:flutter/foundation.dart';\nimport 'package:flutter/services.dart';")
+edit(bridge,"import '../../common.dart';\n","")
+edit(bridge,"  String? _token;","  String? _token;\n  String? fingerprint;\n  String? _allowedAddress;")
+edit(bridge,"  Future<String> start() async {","  Future<String> start({String? lanHost}) async {")
+edit(bridge,"    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);",'''    final HttpServer server;
+    if (lanHost != null && lanHost.isNotEmpty) {
+      final address = InternetAddress.tryParse(lanHost);
+      if (address == null || address.type != InternetAddressType.IPv4 || address.isLoopback) {
+        throw ArgumentError('Enter the local Windows IPv4 address');
+      }
+      final identity = await const MethodChannel('deviceworkbench/moonlight').invokeMapMethod<String, dynamic>('identity');
+      if (identity == null) throw StateError('Could not create temporary TLS identity');
+      final security = SecurityContext(withTrustedRoots: false);
+      security.useCertificateChainBytes(utf8.encode(identity['certificate'] as String));
+      security.usePrivateKeyBytes(utf8.encode(identity['private_key'] as String));
+      server = await HttpServer.bindSecure(InternetAddress.anyIPv4, 8769, security);
+      fingerprint = identity['fingerprint'] as String;
+      _allowedAddress = address.address;
+    } else {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    }''')
+edit(bridge,"    _token = null;","    _token = null;\n    fingerprint = null;\n    _allowedAddress = null;")
+edit(bridge,"    final response = request.response;","""    final response = request.response;
+    if (_allowedAddress != null && request.connectionInfo?.remoteAddress.address != _allowedAddress) {
+      await _json(response, 403, {'error': 'Host address is not authorized'});
+      return;
+    }""")
+remote=root/"flutter/lib/mobile/pages/remote_page.dart"
+edit(remote,"      final approved = await showDialog<bool>",'''      String lanHost = "";
+      final approved = await showDialog<bool>''')
+edit(remote,"        content: const Text('A paired USB computer can read desktop frames and send input to this active RustDesk session. You can stop access at any time.'),",'''        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('A paired USB computer can read frames and send input. For encrypted LAN access, specify the approved Windows IPv4 address.'),
+            TextField(
+              onChanged: (value) => lanHost = value,
+              keyboardType: TextInputType.text,
+              decoration: const InputDecoration(labelText: 'LAN host (optional)'),
+            ),
+          ],
+        ),''')
+edit(remote,"      if (approved != true || !mounted) return;\n      final token = await bridge.start();",'''      lanHost = lanHost.trim();
+      if (approved != true || !mounted) return;
+      final token = await bridge.start(lanHost: lanHost);''')
+edit(remote,"        title: const Text('USB AI access enabled'),\n        content: SelectableText(token),",'''        title: Text(bridge.fingerprint == null ? 'USB AI access enabled' : 'TLS AI access enabled'),
+        content: SelectableText(bridge.fingerprint == null ? token : '$token\\n${bridge.fingerprint}'),''')
+
+
