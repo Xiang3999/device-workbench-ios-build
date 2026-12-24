@@ -66,6 +66,25 @@ text=text.replace("[NSManagedObjectModel mergedModelFromBundles:nil]","[NSManage
 app.write_text(text)
 # Existing host pairing, discovery and streaming UI remain in use.
 main=limelight/"ViewControllers/MainFrameViewController.m"
+edit(main, "    TemporaryHost* _selectedHost;", """    TemporaryHost* _selectedHost;
+    BOOL _wbOpenInitialHost;""")
+edit(main, """    if ([hostList count] == 1) {
+        [self hostClicked:[hostList anyObject] view:nil];
+    }
+    else {
+        [self updateTitle];
+        [self.view addSubview:hostScrollView];
+    }""", """    _wbOpenInitialHost = [hostList count] == 1;
+    [self updateTitle];
+    [self.view addSubview:hostScrollView];""")
+edit(main, "    [super viewDidAppear:animated];", """    [super viewDidAppear:animated];
+    // The Flutter presenter must finish its transition before showing a loading modal.
+    if (_wbOpenInitialHost) {
+        _wbOpenInitialHost = NO;
+        if (!_selectedHost && [hostList count] == 1) {
+            [self hostClicked:[hostList anyObject] view:nil];
+        }
+    }""")
 edit(main, """            while (host.state == StateUnknown) {
                 sleep(1);
             }""", """            // Check promptly on a paired LAN, then back off to the usual interval.
