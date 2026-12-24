@@ -54,6 +54,7 @@ header.write_text(text)
 app=limelight/"AppDelegate.m"
 text=app.read_text()
 text=text[:text.index("@implementation SceneDelegate")]
+text='#import <SDL3/SDL.h>\n'+text
 text=text.replace("@implementation WBMLAppDelegate","""@implementation WBMLAppDelegate
 + (instancetype)shared {
     static WBMLAppDelegate *delegate;
@@ -83,7 +84,10 @@ __attribute__((visibility("default"))) void WBPresentMoonlight(UIViewController 
     WBMLAppDelegate *delegate = [WBMLAppDelegate shared];
     delegate.window = presenter.view.window;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ [delegate application:UIApplication.sharedApplication didFinishLaunchingWithOptions:nil]; });
+    dispatch_once(&once, ^{
+        SDL_SetMainReady();
+        [delegate application:UIApplication.sharedApplication didFinishLaunchingWithOptions:nil];
+    });
     NSBundle *bundle = [NSBundle bundleForClass:WBMLAppDelegate.class];
     UIStoryboard *storyboard = [UIStoryboard storyboardWithName:(UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" : @"iPhone") bundle:bundle];
     UIViewController *view = [storyboard instantiateInitialViewController];
